@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import queue
 import sys
 import tempfile
 import threading
@@ -11,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agent_gate import Gate, GateDenied, load_rules, redact, summarize, terminal_ask  # noqa: E402
-from agent_gate import demo  # noqa: E402
+from agent_gate import demo, gate as gate_module  # noqa: E402
 
 REPO_RULES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rules.toml")
 
@@ -229,6 +230,31 @@ class GateTest(unittest.TestCase):
                 return "y\n"
         with mock.patch("sys.stdin", Silent()), contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(terminal_ask("t", {}, "r", 0.1))
+
+    def test_answer_after_a_timed_out_question_is_not_lost(self):
+        typed = threading.Event()
+
+        class Slow:
+            def readline(self):
+                typed.wait(5)
+                return "y\n"
+        with mock.patch("sys.stdin", Slow()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(terminal_ask("t", {}, "first", 0.1))
+            threading.Timer(0.1, typed.set).start()
+            self.assertTrue(terminal_ask("t", {}, "second", 2))
+
+    def test_late_answer_does_not_approve_the_next_question(self):
+        lines = queue.Queue()
+
+        class Typed:
+            def readline(self):
+                return lines.get(timeout=5)
+        with mock.patch("sys.stdin", Typed()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(terminal_ask("t", {}, "first", 0.1))
+            lines.put("y\n")  # too late for the first question
+            gate_module._reader[0].join(2)
+            self.assertFalse(terminal_ask("t", {}, "second", 0.1))
+            lines.put("n\n")  # let the reader thread finish
 
     def test_terminal_ask_reads_answer(self):
         for reply, expected in (("y\n", True), ("YES\n", True), ("n\n", False), ("\n", False), ("", False)):

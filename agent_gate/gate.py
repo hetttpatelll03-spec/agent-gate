@@ -115,16 +115,28 @@ def load_rules(path):
 
 # ---------- asking a human ----------
 
+_reader = None  # (thread, stdin, queue) of the latest read, which may still be waiting
+
+
+def _read_line():
+    """Queue that will receive the next line typed."""
+    global _reader
+    # A timed-out question leaves its thread waiting on stdin. Reuse it, or it would eat this answer.
+    # If it already finished, its line was a late answer to the old question, so drop it.
+    if _reader is None or not _reader[0].is_alive() or _reader[1] is not sys.stdin:
+        stdin, answer = sys.stdin, queue.Queue()
+        thread = threading.Thread(target=lambda: answer.put(stdin.readline()), daemon=True)
+        _reader = (thread, stdin, answer)
+        thread.start()
+    return _reader[2]
+
+
 def terminal_ask(tool, args, rule, timeout):
     """Ask y/n on the terminal. No answer within timeout means deny."""
     print(f"\n[agent-gate] {tool} {json.dumps(args, default=repr)} needs approval (rule: {rule})")
-    print(f"Allow? [y/N] (denied in {timeout:g}s if no answer): ", end="", flush=True)
-    answer = queue.Queue()
-    # shortcut: a timed-out reader thread keeps waiting on stdin and may eat the next line,
-    # which makes the next ask time out too (fails safe, as deny). Use a GUI/web prompt for real use.
-    threading.Thread(target=lambda: answer.put(sys.stdin.readline()), daemon=True).start()
+    print(f"Type y or n, then press Enter (denied in {timeout:g}s if no answer): ", end="", flush=True)
     try:
-        reply = answer.get(timeout=timeout)
+        reply = _read_line().get(timeout=timeout)
     except queue.Empty:
         print("\n[agent-gate] no answer, denied.")
         return False
