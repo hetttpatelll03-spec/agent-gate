@@ -1,0 +1,85 @@
+# agent-gate rules.
+# Every rule that matches a call is collected. If any says deny, the call is denied.
+# Else if any says ask, a human is asked. Else if any says allow, it runs.
+# If no rule matches, or the tool is unknown, the call is denied.
+
+workspace = "workspace"   # relative paths the agent gives are resolved inside this folder
+ask_timeout = 20          # seconds to answer an "ask" before it counts as deny
+
+# ---- files ----
+
+[[rule]]
+name = "files-inside-workspace"
+tool = ["read_file", "write_file"]
+arg = "path"
+path_in = ["workspace"]
+decision = "allow"
+
+[[rule]]
+name = "deletes-need-a-human"
+tool = "delete_path"
+arg = "path"
+path_in = ["workspace"]
+decision = "ask"
+
+[[rule]]
+name = "files-outside-workspace"
+tool = ["read_file", "write_file", "delete_path"]
+arg = "path"
+path_not_in = ["workspace"]
+decision = "deny"
+
+[[rule]]
+name = "secret-files"
+tool = "*"
+arg = "path"
+path_glob = ["*/.env", "*/.env.*", "*/.ssh/*", "*.pem", "*/id_rsa*"]
+decision = "deny"
+
+# ---- shell ----
+
+[[rule]]
+name = "safe-read-only-commands"
+tool = "run_command"
+arg = "command"
+# whole command must be one of these, with plain arguments only (no ; | & > $ or quotes)
+command_regex = ['^(ls|dir|pwd|git (status|diff|log))( [\w./:=-]+)*$']
+decision = "allow"
+
+[[rule]]
+name = "installs-and-scripts-need-a-human"
+tool = "run_command"
+arg = "command"
+command_regex = ['^(pip|npm|python|py|node)\b']   # any other command falls to default deny
+decision = "ask"
+
+[[rule]]
+name = "destructive-commands"
+tool = "run_command"
+arg = "command"
+command_regex = [
+  '\brm\b.*\s--?\w*r',                         # rm -rf, rm -r, rm -fr, rm --recursive
+  '\b(rmdir|rd)\b.*\s/s',                      # Windows recursive directory delete
+  '\bdel\b.*\s/[sq]',
+  '\bremove-item\b.*\s-r',                     # PowerShell Remove-Item -Recurse
+  '\bformat(\.com)?\s+[a-z]:',                 # format C:
+  '\bmkfs\b|\bdd\s+if=',
+  '\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b.*\|\s*(sudo\s+)?(sh|bash|zsh|python3?|iex|invoke-expression|powershell|pwsh)\b',
+]
+decision = "deny"
+
+# ---- web ----
+
+[[rule]]
+name = "web-allowlist"
+tool = "web_fetch"
+arg = "url"
+domain_in = ["docs.python.org", "github.com", "wikipedia.org"]
+decision = "allow"
+
+[[rule]]
+name = "web-rate-limit"
+tool = "web_fetch"
+max_calls = 3      # matches once 3 fetches already ran in the last 60 seconds
+per_seconds = 60
+decision = "deny"
